@@ -3,7 +3,7 @@ use tsify::Tsify;
 
 pub type NumberOfResult = usize;
 pub type Query = Vec<f32>;
-pub type SerializedIndex = String;
+pub type SerializedIndex = Vec<u8>;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Tsify)]
 #[tsify(into_wasm_abi, from_wasm_abi)]
@@ -30,6 +30,7 @@ pub struct Neighbor {
     pub id: String,
     pub title: String,
     pub url: String,
+    pub distance: f32,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Tsify)]

@@ -1,4 +1,4 @@
-use crate::Resource;
+use crate::{Resource, EmbeddedResource};
 use kiddo::float::{distance::squared_euclidean, kdtree::KdTree};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, convert::TryInto};
@@ -25,7 +25,7 @@ pub enum Query {
 // More detail: https://v8.dev/blog/4gb-wasm-memory
 const BUCKET_SIZE: usize = 32;
 
-pub type Tree = KdTree<f32, u64, 768, BUCKET_SIZE, u16>;
+pub type Tree = KdTree<f32, u64, 1024, BUCKET_SIZE, u16>;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Index {
@@ -35,92 +35,136 @@ pub struct Index {
     pub data: HashMap<u64, Document>,
 }
 
-pub fn index(resource: Resource) -> anyhow::Result<Index> {
-    let data_vec: Vec<(u64, Document)> = resource
-        .embeddings
-        .iter()
-        .map(|resource| Document {
-            id: resource.id.to_owned(),
-            title: resource.title.to_owned(),
-            url: resource.url.to_owned(),
-        })
-        .map(|document| (hash(&document), document))
-        .collect();
-
-    let data: HashMap<u64, Document> = data_vec.clone().into_iter().collect();
-
-    let mut tree: Tree = KdTree::new();
-
-    resource
-        .embeddings
-        .iter()
-        .zip(data_vec.iter())
-        .for_each(|(resource, data)| {
-            let mut embeddings = resource.embeddings.clone();
-            embeddings.resize(768, 0.0);
-
-            let query: &[f32; 768] = &embeddings.try_into().unwrap();
-            // "item" holds the position of the document in "data"
-            tree.add(query, data.0);
-        });
-
-    Ok(Index { tree, data })
+impl Index {
+    pub fn new() -> Self {
+        Self {
+            tree: KdTree::new(),
+            data: HashMap::new(),
+        }
+    }
 }
 
-pub fn search<'a>(index: &'a Index, query: &'a Query, k: usize) -> anyhow::Result<Vec<Document>> {
-    let mut query: Vec<f32> = match query {
+
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct SearchResultDocument {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub distance: f32,
+}
+
+pub fn search<'a>(index: &'a Index, query: &'a Query, k: usize) -> anyhow::Result<Vec<SearchResultDocument>> {
+    let mut query_vec: Vec<f32> = match query {
         Query::Embeddings(q) => q.to_owned(),
     };
-    query.resize(768, 0.0);
+    query_vec.resize(1024, 0.0);
 
-    let query: &[f32; 768] = &query.try_into().unwrap();
-    let neighbors = index.tree.nearest_n(query, k, &squared_euclidean);
+    let query_arr: &[f32; 1024] = match query_vec.as_slice().try_into() {
+        Ok(q) => q,
+        Err(e) => {
+            return Err(anyhow::anyhow!(
+                "Failed to convert search query vector of size {} to [f32; 1024]: {}",
+                query_vec.len(),
+                e
+            ));
+        }
+    };
 
-    let mut result: Vec<Document> = vec![];
+    // Safeguard: Don't request more neighbors than exist in the index.
+    let num_items = index.tree.size();
+    let effective_k = std::cmp::min(k, num_items.try_into().unwrap_or(k));
+
+    let neighbors = index.tree.nearest_n(query_arr, effective_k, &squared_euclidean);
+
+    let mut result: Vec<SearchResultDocument> = vec![];
+    let mut seen_ids = std::collections::HashSet::new();
 
     for neighbor in &neighbors {
-        let doc = index.data.get(&neighbor.item);
-        if let Some(document) = doc {
-            result.push(document.to_owned());
+        if let Some(document) = index.data.get(&neighbor.item) {
+            if seen_ids.insert(document.id.clone()) {
+                result.push(SearchResultDocument {
+                    id: document.id.to_owned(),
+                    title: document.title.to_owned(),
+                    url: document.url.to_owned(),
+                    distance: neighbor.distance,
+                });
+            }
         }
     }
 
     Ok(result)
 }
 
-pub fn add<'a>(index: &'a mut Index, resource: &'a Resource) {
-    for item in &resource.embeddings {
-        let mut embeddings = item.embeddings.clone();
-        embeddings.resize(768, 0.0);
+pub fn add_single_embedding<'a>(index: &'a mut Index, embedded_resource: &'a EmbeddedResource) -> anyhow::Result<()> {
+    let mut embeddings = embedded_resource.embeddings.clone();
 
-        let query: &[f32; 768] = &embeddings.try_into().unwrap();
-        let doc = Document {
-            id: item.id.to_owned(),
-            title: item.title.to_owned(),
-            url: item.url.to_owned(),
-        };
-        let id = hash(&doc);
-        index.data.insert(id, doc);
-        index.tree.add(query, id);
+    // Normalize the vector
+    let magnitude = (embeddings.iter().map(|val| val * val).sum::<f32>()).sqrt();
+    if magnitude > 0.0 {
+        for val in embeddings.iter_mut() {
+            *val /= magnitude;
+        }
     }
+
+    embeddings.resize(1024, 0.0);
+
+    let query: &[f32; 1024] = match embeddings.as_slice().try_into() {
+        Ok(q) => q,
+        Err(e) => {
+            return Err(anyhow::anyhow!(
+                "Failed to convert embedding vector of size {} to [f32; 1024] for resource id {}: {}",
+                embeddings.len(),
+                embedded_resource.id,
+                e
+            ));
+        }
+    };
+    let doc = Document {
+        id: embedded_resource.id.to_owned(),
+        title: embedded_resource.title.to_owned(),
+        url: embedded_resource.url.to_owned(),
+    };
+    let id = hash(&doc);
+    index.data.insert(id, doc);
+    index.tree.add(query, id);
+    Ok(())
 }
 
-pub fn remove<'a>(index: &'a mut Index, resource: &'a Resource) {
+pub fn add_batch<'a>(index: &'a mut Index, resource: &'a Resource) -> anyhow::Result<()> {
     for item in &resource.embeddings {
-        let mut embeddings = item.embeddings.clone();
-        embeddings.resize(768, 0.0);
-
-        let query: &[f32; 768] = &embeddings.try_into().unwrap();
-        let id = hash(&Document {
-            id: item.id.to_owned(),
-            title: item.title.to_owned(),
-            url: item.url.to_owned(),
-        });
-
-        index.tree.remove(query, id);
-        index.data.remove(&id);
+        add_single_embedding(index, item)?;
     }
+    Ok(())
 }
+
+pub fn remove_single_embedding<'a>(index: &'a mut Index, embedded_resource: &'a EmbeddedResource) -> anyhow::Result<()> {
+    let mut embeddings = embedded_resource.embeddings.clone();
+    embeddings.resize(1024, 0.0);
+
+    let query: &[f32; 1024] = match embeddings.as_slice().try_into() {
+        Ok(q) => q,
+        Err(e) => {
+            return Err(anyhow::anyhow!(
+                "Failed to convert embedding vector of size {} to [f32; 1024] for resource id {}: {}",
+                embeddings.len(),
+                embedded_resource.id,
+                e
+            ));
+        }
+    };
+    let id = hash(&Document {
+        id: embedded_resource.id.to_owned(),
+        title: embedded_resource.title.to_owned(),
+        url: embedded_resource.url.to_owned(),
+    });
+
+    index.tree.remove(query, id);
+    index.data.remove(&id);
+    Ok(())
+}
+
+
 
 pub fn clear<'a>(index: &'a mut Index) {
     // simply assign a new tree and data because traversing the nodes to perform removal is the only alternative.

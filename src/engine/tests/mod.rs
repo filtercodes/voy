@@ -15,7 +15,7 @@ fn it_indexes_embeddings(resource_fixture: Resource) {
 #[rstest]
 fn it_returns_vector_search_result(
     resource_fixture: Resource,
-    question_fixture: [f32; 768],
+    question_fixture: [f32; 1024],
     content_fixture: [&'static str; 6],
 ) {
     let index = engine::index(resource_fixture).unwrap();
@@ -34,7 +34,7 @@ fn it_returns_vector_search_result(
 fn it_adds_embeddings_to_index(
     resource_fixture: Resource,
     content_fixture: [&'static str; 6],
-    embedding_fixture: [[f32; 768]; 6],
+    embedding_fixture: [[f32; 1024]; 6],
 ) {
     let mut index = engine::index(resource_fixture).unwrap();
     let addition = Resource {
@@ -54,7 +54,7 @@ fn it_adds_embeddings_to_index(
 fn it_removes_embeddings_from_index(
     resource_fixture: Resource,
     content_fixture: [&'static str; 6],
-    embedding_fixture: [[f32; 768]; 6],
+    embedding_fixture: [[f32; 1024]; 6],
 ) {
     let mut index = engine::index(resource_fixture).unwrap();
     let target = Resource {

@@ -7,13 +7,23 @@ pub fn content_fixture() -> [&'static str; 6] {
 }
 
 #[fixture]
-pub fn embedding_fixture() -> [[f32; 768]; 6] {
-    EMBEDDING
+pub fn embedding_fixture() -> [[f32; 1024]; 6] {
+    let mut new_embedding = [[0.0; 1024]; 6];
+    for i in 0..6 {
+        for j in 0..768 {
+            new_embedding[i][j] = EMBEDDING[i][j];
+        }
+    }
+    new_embedding
 }
 
 #[fixture]
-pub fn question_fixture() -> [f32; 768] {
-    QUESTION
+pub fn question_fixture() -> [f32; 1024] {
+    let mut new_question = [0.0; 1024];
+    for i in 0..768 {
+        new_question[i] = QUESTION[i];
+    }
+    new_question
 }
 
 #[fixture]
